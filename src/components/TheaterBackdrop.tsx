@@ -14,6 +14,7 @@ export const TheaterBackdrop: React.FC<TheaterBackdropProps> = ({
   activePlay = null,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [failedSrcs, setFailedSrcs] = React.useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const video = videoRef.current;
@@ -24,6 +25,13 @@ export const TheaterBackdrop: React.FC<TheaterBackdropProps> = ({
       void video.play().catch(() => {});
     }
   }, [dimmed]);
+
+  const activeBackdropSrc =
+    activePlay?.backdropImage && !failedSrcs[activePlay.backdropImage]
+      ? activePlay.backdropImage
+      : activePlay?.posterImage && !failedSrcs[activePlay.posterImage]
+        ? activePlay.posterImage
+        : null;
 
   return (
     <div
@@ -56,11 +64,16 @@ export const TheaterBackdrop: React.FC<TheaterBackdropProps> = ({
             transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
             className="absolute inset-0"
           >
-            {activePlay.backdropImage ? (
+            {activeBackdropSrc ? (
               <motion.img
-                src={activePlay.backdropImage}
+                src={activeBackdropSrc}
                 alt={`${activePlay.title} setting stage backdrop`}
                 referrerPolicy="no-referrer"
+                loading="eager"
+                decoding="async"
+                onError={() =>
+                  setFailedSrcs((prev) => ({ ...prev, [activeBackdropSrc]: true }))
+                }
                 initial={{ scale: 1.07 }}
                 animate={{ scale: 1.02 }}
                 transition={{ duration: 1.1, ease: [0.16, 1, 0.3, 1] }}
@@ -74,12 +87,17 @@ export const TheaterBackdrop: React.FC<TheaterBackdropProps> = ({
                     background: `radial-gradient(ellipse at 50% 24%, ${activePlay.theme.primary}55 0%, ${activePlay.theme.secondary}38 42%, rgba(5,5,9,0.88) 88%)`,
                   }}
                 />
-                <img
-                  src={activePlay.posterImage}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-center opacity-28 blur-2xl scale-125 saturate-150"
-                />
+                {activePlay.posterImage && !failedSrcs[activePlay.posterImage] && (
+                  <img
+                    src={activePlay.posterImage}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedSrcs((prev) => ({ ...prev, [activePlay.posterImage]: true }))
+                    }
+                    className="w-full h-full object-cover object-center opacity-28 blur-2xl scale-125 saturate-150"
+                  />
+                )}
               </>
             )}
 

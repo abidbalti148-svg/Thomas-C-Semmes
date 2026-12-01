@@ -63,6 +63,72 @@ function createProceduralGlowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/**
+ * Normalizes any remote or local image URL to a root-absolute path when relative,
+ * preventing nested-route resolution errors on deployed SPA hosts (e.g. Vercel).
+ */
+function normalizeAssetPath(src?: string): string | undefined {
+  if (!src) return undefined;
+  if (
+    src.startsWith('/') ||
+    src.startsWith('http://') ||
+    src.startsWith('https://') ||
+    src.startsWith('data:') ||
+    src.startsWith('blob:')
+  ) {
+    return src;
+  }
+  return `/${src.replace(/^\.\//, '')}`;
+}
+
+/**
+ * Safely creates a GPU-friendly Three.js texture from a decoded HTMLImageElement,
+ * downscaling huge (e.g. 1875x3063) images to <= 2048px so WebGL never exceeds
+ * MAX_TEXTURE_SIZE or fails mipmap creation on mobile/deployed browsers.
+ */
+function buildSafeTextureFromImage(
+  img: HTMLImageElement,
+  maxAllowedSize: number,
+  anisotropy: number,
+): { texture: THREE.Texture; aspect: number } {
+  const naturalW = Math.max(1, img.naturalWidth || img.width || 1);
+  const naturalH = Math.max(1, img.naturalHeight || img.height || 1);
+  const cap = Math.max(512, Math.min(maxAllowedSize || 2048, 2048));
+
+  let texture: THREE.Texture;
+  if (naturalW > cap || naturalH > cap) {
+    const scale = cap / Math.max(naturalW, naturalH);
+    const targetW = Math.max(1, Math.round(naturalW * scale));
+    const targetH = Math.max(1, Math.round(naturalH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+      texture = new THREE.CanvasTexture(canvas);
+    } else {
+      texture = new THREE.Texture(img);
+    }
+  } else {
+    texture = new THREE.Texture(img);
+  }
+
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.wrapS = THREE.ClampToEdgeWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.anisotropy = Math.min(4, Math.max(1, anisotropy || 1));
+  texture.needsUpdate = true;
+
+  return {
+    texture,
+    aspect: naturalW / naturalH,
+  };
+}
+
 function getAtmosphereMode(atmosphere?: AtmosphereKind): number {
   switch (atmosphere) {
     case 'rain-diner':
@@ -92,27 +158,43 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
   alt = '3D scenic stage backdrop',
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const [webglReady, setWebglReady] = useState(false);
+  const [failedSrcs, setFailedSrcs] = useState<Record<string, boolean>>({});
+  const [texReady, setTexReady] = useState(false);
+
+  const normalizedPrimaryImg = normalizeAssetPath(imageSrc);
+  const normalizedFallbackImg = normalizeAssetPath(fallbackPoster);
+
+  const displayImg =
+    normalizedPrimaryImg && !failedSrcs[normalizedPrimaryImg]
+      ? normalizedPrimaryImg
+      : normalizedFallbackImg && !failedSrcs[normalizedFallbackImg]
+        ? normalizedFallbackImg
+        : undefined;
 
   const propsRef = useRef({
-    imageSrc,
+    imageSrc: displayImg,
     primaryColor,
     secondaryColor,
     atmosphere,
   });
-  propsRef.current = { imageSrc, primaryColor, secondaryColor, atmosphere };
+  propsRef.current = {
+    imageSrc: displayImg,
+    primaryColor,
+    secondaryColor,
+    atmosphere,
+  };
 
-  // Dynamic sync ref so scene transitions smoothly between plays without recreating WebGL context
   const sceneSyncRef = useRef<((next: typeof propsRef.current) => void) | null>(null);
 
   useEffect(() => {
+    setTexReady(false);
     sceneSyncRef.current?.({
-      imageSrc,
+      imageSrc: displayImg,
       primaryColor,
       secondaryColor,
       atmosphere,
     });
-  }, [imageSrc, primaryColor, secondaryColor, atmosphere]);
+  }, [displayImg, primaryColor, secondaryColor, atmosphere]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -127,7 +209,7 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     try {
       renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
-        alpha: false,
+        alpha: true,
         powerPreference: 'high-performance',
       });
     } catch {
@@ -137,6 +219,7 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
+    renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.domElement.style.display = 'block';
@@ -146,8 +229,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#040407');
-    scene.fog = new THREE.FogExp2('#05050a', 0.032);
 
     const camera = new THREE.PerspectiveCamera(
       46,
@@ -157,7 +238,7 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     );
     camera.position.set(0, 0.15, 8.6);
 
-    // Mandatory Studio Environment Map for metallic & iridescent 3D stage accents
+    // Studio Environment Map for metallic & iridescent 3D stage accents
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTarget = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envTarget.texture;
@@ -176,11 +257,9 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     scene.add(accentPointLight);
 
     // Track disposable textures & objects
-    const textureLoader = new THREE.TextureLoader();
-    const loadedTextures = new Map<string, THREE.Texture>();
+    const loadedTextures = new Map<string, { texture: THREE.Texture; aspect: number }>();
     const glowTexture = createProceduralGlowTexture();
 
-    // 1x1 dark placeholder texture before image uploads
     const placeholderData = new Uint8Array([10, 10, 16, 255]);
     const placeholderTex = new THREE.DataTexture(placeholderData, 1, 1);
     placeholderTex.colorSpace = THREE.SRGBColorSpace;
@@ -190,7 +269,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     const stageWidth = 17.6;
     const stageHeight = 10.6;
     const backdropGeo = new THREE.PlaneGeometry(stageWidth, stageHeight, 44, 28);
-    // Curve the plane slightly like a cinematic IMAX / theater cyclorama screen
     const posAttr = backdropGeo.attributes.position;
     for (let i = 0; i < posAttr.count; i++) {
       const x = posAttr.getX(i);
@@ -203,6 +281,8 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     _colorB.set(secondaryColor);
 
     const backdropMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
       uniforms: {
         uTex: { value: placeholderTex },
         uHasTex: { value: 0.0 },
@@ -233,17 +313,14 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
           vUv = uv;
           vec3 p = position;
 
-          // Subtle physical cloth/atmosphere undulation depending on play mood
           float waveScale = (uMode == 5.0 || uMode == 2.0) ? 0.14 : 0.065;
           float waveFreq = (uMode == 2.0) ? 1.8 : 1.1;
           p.z += sin(p.x * waveFreq + uTime * 0.9) * cos(p.y * 0.8 + uTime * 0.6) * waveScale;
 
-          // Interactive click wave displacement radiating across cyclorama
           float distToClick = distance(uv, uRippleOrigin);
           float ring = exp(-pow((distToClick - uRippleProgress * 1.35) * 9.0, 2.0));
           p.z += ring * uRippleStrength * 0.48;
 
-          // Proximity subtle push near cursor spotlight
           float distToPointer = distance(uv, uPointer);
           float pointerLift = exp(-distToPointer * distToPointer * 7.5);
           p.z += pointerLift * 0.16;
@@ -257,8 +334,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
         uniform float uHasTex;
         uniform float uTexAspect;
         uniform float uPlaneAspect;
-        uniform float uTime;
-        uniform float uMode;
         uniform vec3 uPrimary;
         uniform vec3 uSecondary;
         uniform vec2 uPointer;
@@ -268,7 +343,10 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
         varying float vGlow;
 
         void main() {
-          // Cover-fit UVs cleanly regardless of backdrop image aspect ratio
+          if (uHasTex < 0.5) {
+            discard;
+          }
+
           vec2 uv = vUv;
           if (uTexAspect > uPlaneAspect) {
             float scale = uPlaneAspect / uTexAspect;
@@ -279,33 +357,29 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
           }
 
           vec3 texColor = texture2D(uTex, clamp(uv, 0.001, 0.999)).rgb;
-          vec3 fallbackGrad = mix(uSecondary * 0.45, uPrimary * 0.55, 1.0 - vUv.y);
-          vec3 base = mix(fallbackGrad, texColor, uHasTex);
 
-          // Cinematic theater lighting + interactive cursor spotlight reveal
-          float pointerSpot = exp(-distance(vUv, uPointer) * 2.5);
-          vec3 lit = base * (0.58 + 0.42 * pointerSpot);
+          // Bright scenic preservation + interactive cursor spotlight reveal
+          float pointerSpot = exp(-distance(vUv, uPointer) * 2.2);
+          vec3 lit = texColor * (0.76 + 0.30 * pointerSpot);
 
-          // Subtle luminous edge from click ripple or atmosphere shimmer
+          // Subtle luminous edge from click ripple or pointer glow
           lit += uPrimary * (vGlow * 0.22);
 
-          // Gentle vertical and radial editorial vignette for crystal-clear reading contrast
+          // Measured vignette preserving scenic richness
           float radial = distance(vUv, vec2(0.5, 0.45));
-          float vignette = smoothstep(0.95, 0.22, radial);
-          lit *= mix(0.44, 0.92, vignette);
+          float vignette = smoothstep(1.05, 0.25, radial);
+          lit *= mix(0.58, 1.0, vignette);
 
-          // Subtle horizon atmospheric tint deepening slightly on scroll
-          float bottomFade = smoothstep(0.0, 0.35, vUv.y);
-          lit = mix(uSecondary * 0.16, lit, mix(0.45, 1.0, bottomFade));
-          lit *= (1.0 - clamp(uScroll * 0.18, 0.0, 0.22));
+          lit *= (1.0 - clamp(uScroll * 0.14, 0.0, 0.16));
 
-          gl_FragColor = vec4(lit, 1.0);
+          gl_FragColor = vec4(lit, uHasTex);
         }
       `,
     });
 
     const backdropMesh = new THREE.Mesh(backdropGeo, backdropMat);
     backdropMesh.position.set(0, 0, -2.1);
+    backdropMesh.visible = false;
     scene.add(backdropMesh);
 
     // 2. Volumetric 3D Stage Spotlights (Left & Right Overhead Cones tracking cursor)
@@ -395,7 +469,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       opacity: isSoftwareGl ? 0.38 : 0.45,
     });
 
-    // Outer Proscenium Orbital Rings (3-part composite sculpture framing depth)
     const outerRingGeo = new THREE.TorusGeometry(4.8, 0.022, 16, 120);
     const innerRingGeo = new THREE.TorusGeometry(3.65, 0.016, 14, 100);
     const satelliteRingGeo = new THREE.TorusGeometry(0.48, 0.018, 12, 48);
@@ -412,7 +485,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     innerRing.rotation.y = 0.16;
     stagePropGroup.add(innerRing);
 
-    // Flanking Interactive 3D Satellite Beacons (Left & Right 3-part assemblies)
     const leftBeacon = new THREE.Group();
     leftBeacon.position.set(-5.3, 1.85, 0.8);
     const leftBeaconRing = new THREE.Mesh(satelliteRingGeo, accentMetalMat);
@@ -474,42 +546,47 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
     scene.add(particleMesh);
 
-    // Helper to load & bind scenic texture cleanly
+    const maxTexSize = renderer.capabilities.maxTextureSize || 2048;
+    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+
     const loadBackdropTexture = (src?: string) => {
       if (!src) {
         backdropMat.uniforms.uHasTex.value = 0.0;
+        backdropMesh.visible = false;
         return;
       }
       const cached = loadedTextures.get(src);
       if (cached) {
-        const img = cached.image as { width?: number; height?: number } | undefined;
-        backdropMat.uniforms.uTex.value = cached;
-        backdropMat.uniforms.uTexAspect.value =
-          img?.width && img?.height ? img.width / img.height : 16 / 9;
+        backdropMat.uniforms.uTex.value = cached.texture;
+        backdropMat.uniforms.uTexAspect.value = cached.aspect;
         backdropMat.uniforms.uHasTex.value = 1.0;
+        backdropMesh.visible = true;
+        setTexReady(true);
         return;
       }
-      textureLoader.load(
-        src,
-        (tex) => {
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-          tex.wrapS = THREE.ClampToEdgeWrapping;
-          tex.wrapT = THREE.ClampToEdgeWrapping;
-          loadedTextures.set(src, tex);
-          if (propsRef.current.imageSrc === src) {
-            const img = tex.image as { width?: number; height?: number } | undefined;
-            backdropMat.uniforms.uTex.value = tex;
-            backdropMat.uniforms.uTexAspect.value =
-              img?.width && img?.height ? img.width / img.height : 16 / 9;
-            backdropMat.uniforms.uHasTex.value = 1.0;
-          }
-        },
-        undefined,
-        () => {
-          backdropMat.uniforms.uHasTex.value = 0.0;
-        },
-      );
+
+      const img = new Image();
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => {
+        if (disposed) return;
+        const built = buildSafeTextureFromImage(img, maxTexSize, maxAnisotropy);
+        loadedTextures.set(src, built);
+        if (propsRef.current.imageSrc === src) {
+          backdropMat.uniforms.uTex.value = built.texture;
+          backdropMat.uniforms.uTexAspect.value = built.aspect;
+          backdropMat.uniforms.uHasTex.value = 1.0;
+          backdropMesh.visible = true;
+          setTexReady(true);
+        }
+      };
+      img.onerror = () => {
+        if (disposed) return;
+        backdropMat.uniforms.uHasTex.value = 0.0;
+        backdropMesh.visible = false;
+        setFailedSrcs((prev) => ({ ...prev, [src]: true }));
+      };
+      img.src = src;
     };
 
     loadBackdropTexture(propsRef.current.imageSrc);
@@ -536,9 +613,7 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
-    setWebglReady(true);
 
-    // Interactive State Refs (Pointer + Scroll + Click Ripple)
     const pointer = {
       targetX: 0,
       targetY: 0,
@@ -593,7 +668,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     window.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onResize);
 
-    // Render loop with mandatory software-WebGL afterDraw pacing
     const clock = new THREE.Clock();
     let frameId = 0;
     let disposed = false;
@@ -629,12 +703,10 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       const elapsed = clock.getElapsedTime();
       const motionScale = prefersReducedMotion ? 0.15 : 1.0;
 
-      // Silky-smooth exponential damping on pointer & scroll camera parallax
       pointer.x = THREE.MathUtils.damp(pointer.x, pointer.targetX, 5.2, dt);
       pointer.y = THREE.MathUtils.damp(pointer.y, pointer.targetY, 5.2, dt);
       scrollState.current = THREE.MathUtils.damp(scrollState.current, scrollState.target, 4.5, dt);
 
-      // Update shader uniforms
       backdropMat.uniforms.uTime.value = elapsed * motionScale;
       backdropMat.uniforms.uPointer.value.x = THREE.MathUtils.damp(
         backdropMat.uniforms.uPointer.value.x,
@@ -661,7 +733,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       backdropMat.uniforms.uRippleProgress.value = rippleState.progress;
       backdropMat.uniforms.uRippleStrength.value = rippleState.strength;
 
-      // 3D Camera interactive parallax + gentle scroll glide along theater depth
       camera.position.x = pointer.x * 0.65 * motionScale;
       camera.position.y =
         0.15 + pointer.y * 0.36 * motionScale - scrollState.current * 0.72 * motionScale;
@@ -669,7 +740,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       _targetPos.set(pointer.x * 0.18, -scrollState.current * 0.35, -1.6);
       camera.lookAt(_targetPos);
 
-      // Volumetric spotlights sweep & track pointer gracefully
       spotMatLeft.uniforms.uTime.value = elapsed;
       spotMatRight.uniforms.uTime.value = elapsed + 1.5;
       spotLeft.rotation.z =
@@ -682,7 +752,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       accentPointLight.position.x = pointer.x * 3.4;
       accentPointLight.position.y = 2.2 + pointer.y * 1.4;
 
-      // Rotate & float 3D proscenium rings + flanking beacons according to play atmosphere
       const atmMode = getAtmosphereMode(propsRef.current.atmosphere);
       const ringSpeed = atmMode === 2 ? 0.28 : atmMode === 6 ? 0.2 : 0.08;
       outerRing.rotation.z = elapsed * ringSpeed * motionScale;
@@ -698,7 +767,6 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       rightBeacon.rotation.y = -elapsed * 0.48 * motionScale + pointer.x * 0.4;
       rightBeacon.rotation.z = elapsed * 0.28 * motionScale;
 
-      // Update 140 3D atmospheric instanced particles (mode-aware motion!)
       const rippleBoost = 1 + rippleState.strength * 1.4;
       for (let i = 0; i < PARTICLE_COUNT; i++) {
         const phase = pPhase[i];
@@ -710,40 +778,33 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
         let sy = pScale[i];
 
         if (atmMode === 1) {
-          // rain-diner: diagonal rain streaks
           const fall = ((elapsed * spd * 3.8 + phase) % 10.5) - 5.25;
           y = -fall;
           x = ((pBaseX[i] - fall * 0.28 + 8) % 16) - 8;
           sx = pScale[i] * 0.22;
           sy = pScale[i] * 1.8;
         } else if (atmMode === 2) {
-          // hurricane-swirl: vortex orbit in depth
           const angle = elapsed * spd * 0.75 + phase;
           const radius = 2.2 + (i % 9) * 0.55;
           x = Math.cos(angle) * radius * 1.35;
           y = Math.sin(angle) * radius * 0.75;
         } else if (atmMode === 3) {
-          // ufo-beam: upward tractor beam levitation
           const rise = ((elapsed * spd * 1.15 + phase) % 10) - 5;
           y = rise;
           x = pBaseX[i] * 0.68 + Math.sin(elapsed * 1.2 + phase) * 0.45;
         } else if (atmMode === 5) {
-          // ocean-tides: gentle coastal sea-spray swells
           x = pBaseX[i] + Math.sin(elapsed * 0.55 + phase) * 0.9;
           y = pBaseY[i] * 0.75 + Math.cos(elapsed * 0.8 + pBaseX[i] * 0.4) * 0.55;
         } else if (atmMode === 6) {
-          // hoa-radar: pulsed ring expansion
           const radial = ((elapsed * spd * 0.7 + phase) % 6.2) + 0.8;
           x = Math.cos(phase * 3.1) * radial * 1.3;
           y = Math.sin(phase * 3.1) * radial * 0.8;
         } else {
-          // genie-mist / stage-curtain: ascending luminous motes
           const driftY = ((elapsed * spd * 0.55 + phase) % 10) - 5;
           y = driftY;
           x = pBaseX[i] + Math.sin(elapsed * 0.6 + phase) * 0.5;
         }
 
-        // Subtle interactive pointer repulsion / swirl
         x += pointer.x * (z + 2.0) * 0.16;
         y += pointer.y * (z + 2.0) * 0.12 - scrollState.current * 1.2;
 
@@ -794,7 +855,7 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
       glowTexture.dispose();
       placeholderTex.dispose();
       envTarget.dispose();
-      loadedTextures.forEach((tex) => tex.dispose());
+      loadedTextures.forEach((entry) => entry.texture.dispose());
       loadedTextures.clear();
 
       renderer.dispose();
@@ -802,21 +863,30 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
     };
   }, []);
 
-  const fallbackImg = imageSrc ?? fallbackPoster;
-
   return (
-    <div aria-hidden="true" className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-black">
-      {/* Instant zero-flash CSS backdrop shown before/if WebGL initializes */}
-      {!webglReady && fallbackImg && (
+    <div
+      aria-hidden="true"
+      className="fixed inset-0 z-0 pointer-events-none overflow-hidden"
+      style={{
+        background: `radial-gradient(ellipse at 50% 24%, ${primaryColor}38 0%, ${secondaryColor}28 45%, #040407 90%)`,
+      }}
+    >
+      {/* Guaranteed native HTML scenic image layer: always loads directly via browser cache */}
+      {displayImg && (
         <img
-          src={fallbackImg}
+          src={displayImg}
           alt={alt}
           referrerPolicy="no-referrer"
-          className="w-full h-full object-cover object-center opacity-55"
+          loading="eager"
+          decoding="async"
+          onError={() => setFailedSrcs((prev) => ({ ...prev, [displayImg]: true }))}
+          className={`w-full h-full object-cover object-center transition-opacity duration-500 ${
+            texReady ? 'opacity-25' : 'opacity-85'
+          }`}
         />
       )}
 
-      {/* Isolated Three.js WebGL Mount */}
+      {/* Transparent WebGL 3D layer: curved cyclorama shader, volumetric spotlights, 3D rings & particles */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
 
       {/* Editorial reading scrim guaranteeing >=4.5:1 foreground contrast over 3D scene */}
@@ -824,7 +894,7 @@ export const Cinematic3DBackdrop: React.FC<Cinematic3DBackdropProps> = ({
         className="absolute inset-0"
         style={{
           background:
-            'linear-gradient(to bottom, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0.22) 42%, rgba(0,0,0,0.68) 100%)',
+            'linear-gradient(to bottom, rgba(0,0,0,0.42) 0%, rgba(0,0,0,0.20) 44%, rgba(0,0,0,0.62) 100%)',
         }}
       />
     </div>
