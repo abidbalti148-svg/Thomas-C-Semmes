@@ -1,0 +1,144 @@
+@import "tailwindcss";
+
+:root {
+  --palette-white: #ffffff;
+  --palette-black: #000000;
+  --palette-teal-light: #b5dbe6;
+  --palette-teal: #4ba7c0;
+  --palette-teal-dark: #32788b;
+  --palette-yellow: #faae2b;
+  --palette-yellow-dark: #f79824;
+  --palette-pink: #ff45a5;
+  --palette-pink-dark: #fa1c8f;
+  --palette-red: #d1494b;
+  --palette-red-dark: #cf2426;
+  --palette-green: #34d3b6;
+  --palette-green-dark: #0ca085;
+  --palette-blue: #4aa7f9;
+  --palette-blue-dark: #1e93f9;
+
+  --color-primary: var(--palette-red);
+  --color-secondary: #8b1e20;
+
+  --font-display: obviously-condensed, "Barlow Condensed", system-ui, sans-serif;
+  --font-ui: obviously-narrow, "Barlow Condensed", system-ui, sans-serif;
+  --font-editorial: freight-macro-pro, "Lora", Georgia, serif;
+  --font-comic: "Covered By Your Grace", cursive, serif;
+  --font-spicy: "Spicy Rice", cursive, serif;
+}
+
+@layer base {
+  html {
+    background-color: #000000;
+    color: #ffffff;
+    font-family: var(--font-editorial);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    max-width: 100vw;
+    overflow-x: hidden;
+    background-color: #000000;
+    color: #ffffff;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-ui {
+  font-family: var(--font-ui);
+}
+
+.font-editorial {
+  font-family: var(--font-editorial);
+}
+
+.font-comic {
+  font-family: var(--font-comic);
+}
+
+.font-spicy {
+  font-family: var(--font-spicy);
+}
+
+/* Original pill button hover expansion */
+.tsd-pill-btn {
+  font-family: var(--font-ui);
+  text-transform: uppercase;
+  border-radius: 9999px;
+  border: 1px solid #ffffff;
+  color: #ffffff;
+  background: transparent;
+  transition: background-color 0.15s ease, color 0.15s ease, padding 0.15s ease;
+}
+
+.tsd-pill-btn:hover {
+  background-color: #ffffff;
+  color: var(--color-secondary, #000000);
+}
+
+@media (pointer: fine) and (min-width: 1024px) {
+  .tsd-pill-btn > span {
+    transition: padding 0.15s ease;
+    padding: 0 0.25rem;
+  }
+  .tsd-pill-btn:hover > span {
+    padding: 0 0.75rem;
+  }
+}
+
+/* Organic hand-drawn comic bubble */
+.tsd-bubble {
+  position: relative;
+  border: 2px solid var(--color-primary);
+  border-radius: 24px 18px 26px 20px / 18px 26px 20px 24px;
+  background: #000000;
+}
+
+/* Waveform animation for active audio toggle */
+@keyframes waveBar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.wave-bar-active {
+  animation: waveBar 1.1s ease-in-out infinite;
+  transform-origin: center;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #000000;
+}
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .wave-bar-active {
+    animation: none;
+  }
+}

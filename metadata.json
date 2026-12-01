@@ -1,0 +1,8 @@
+{
+  "name": "Thomas C Semmes ",
+  "description": "An interactive digital graphic novel sharing stories of struggle, resilience, and strength for young people.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
